@@ -2,7 +2,8 @@
 
 import logging
 import re
-from typing import Any, Callable, Optional
+from datetime import datetime, timezone
+from typing import Any, Callable, Optional, Union
 
 from pydantic import BaseModel
 
@@ -25,29 +26,222 @@ def validate_identifier(identifier: str) -> None:
         raise SQLInjectionError(f"Invalid identifier: {identifier}")
 
 
+class ForensicModel(BaseModel):
+    """Base Pydantic model with forensic audit fields for WMariaDB."""
+
+    create_by: Optional[int] = 1
+    create_in: Optional[datetime] = None
+    update_by: Optional[int] = None
+    update_in: Optional[datetime] = None
+    delete_by: Optional[int] = None
+    delete_in: Optional[datetime] = None
+    status: int = 1
+
+
 class WMariaDB:
-    """MariaDB repository using Pydantic models."""
+    """MariaDB repository and multi-table manager using Pydantic models."""
 
-    def __init__(self, model: type[BaseModel], db_config: dict):
-        self.model = model
-        self.db_config = db_config
-        self.table_name = model.__name__.lower()
-        self._sync = TableSync(model, db_config)
+    def __init__(
+        self,
+        target: Optional[Union[type[BaseModel], list[type[BaseModel]], tuple[type[BaseModel], ...], dict]] = None,
+        db_config: Optional[dict] = None,
+        pool_config: Optional[dict] = None,
+        forensic: Optional[bool] = None,
+        models: Optional[Union[list[type[BaseModel]], tuple[type[BaseModel], ...]]] = None,
+        model: Optional[type[BaseModel]] = None,
+    ):
+        resolved_db_config = db_config if db_config is not None else {}
+        resolved_models: Optional[list[type[BaseModel]]] = list(models) if models is not None else None
+        resolved_model: Optional[type[BaseModel]] = model
 
-        self._sync.create_if_not_exists()
-        self._sync.sync_with_model()
+        if isinstance(target, dict) and not resolved_db_config:
+            resolved_db_config = target
+        elif isinstance(target, (list, tuple)):
+            resolved_models = list(target)
+        elif isinstance(target, type) and issubclass(target, BaseModel):
+            resolved_model = target
 
-    def insert(self, data: BaseModel) -> None:
+        self.db_config = resolved_db_config
+        self.pool_config = pool_config
+        self.forensic_setting = forensic
+
+        self._repositories: dict[Union[type[BaseModel], str], "WMariaDB"] = {}
+        self._repositories_by_name: dict[str, "WMariaDB"] = {}
+
+        if resolved_models is not None:
+            self.is_multi_table = True
+            self.model = None
+            self.table_name = None
+            self.forensic = False
+            self._sync = None
+            for m in resolved_models:
+                self.register_model(m)
+        elif resolved_model is not None:
+            self.is_multi_table = False
+            self.model = resolved_model
+            self.table_name = getattr(resolved_model, "__tablename__", resolved_model.__name__.lower())
+
+            if forensic is None:
+                self.forensic = (
+                    issubclass(resolved_model, ForensicModel)
+                    if isinstance(resolved_model, type) and issubclass(resolved_model, BaseModel)
+                    else False
+                )
+            else:
+                self.forensic = forensic
+
+            if self.db_config:
+                self._sync = TableSync(
+                    resolved_model, self.db_config, forensic=self.forensic
+                )
+                self._sync.create_if_not_exists()
+                self._sync.sync_with_model()
+            else:
+                self._sync = None
+            self._register_repository_references(resolved_model, self)
+        else:
+            self.is_multi_table = True
+            self.model = None
+            self.table_name = None
+            self.forensic = False
+            self._sync = None
+
+    def register_model(
+        self, model: type[BaseModel], forensic: Optional[bool] = None
+    ) -> "WMariaDB":
+        use_forensic = forensic if forensic is not None else self.forensic_setting
+        repo = WMariaDB(
+            model=model,
+            db_config=self.db_config,
+            pool_config=self.pool_config,
+            forensic=use_forensic,
+        )
+        self._register_repository_references(model, repo)
+        return repo
+
+    def register_models(self, *models: Union[type[BaseModel], list[type[BaseModel]], tuple[type[BaseModel], ...]]) -> list["WMariaDB"]:
+        registered = []
+        for item in models:
+            if isinstance(item, (list, tuple)):
+                for sub_m in item:
+                    registered.append(self.register_model(sub_m))
+            elif isinstance(item, type) and issubclass(item, BaseModel):
+                registered.append(self.register_model(item))
+        return registered
+
+    def _register_repository_references(
+        self, model: type[BaseModel], repo: "WMariaDB"
+    ) -> None:
+        table_name = getattr(model, "__tablename__", model.__name__.lower())
+        model_name = model.__name__.lower()
+
+        self._repositories[model] = repo
+        self._repositories[model_name] = repo
+        self._repositories[table_name] = repo
+        self._repositories_by_name[model_name] = repo
+        self._repositories_by_name[table_name] = repo
+
+    def __getitem__(self, item: Union[type[BaseModel], str]) -> "WMariaDB":
+        if isinstance(item, type) and issubclass(item, BaseModel):
+            if item in self._repositories:
+                return self._repositories[item]
+        elif isinstance(item, str):
+            item_lower = item.lower()
+            if item_lower in self._repositories:
+                return self._repositories[item_lower]
+
+        if not self.is_multi_table and self.model:
+            if item == self.model or (
+                isinstance(item, str)
+                and item.lower() in (self.table_name, self.model.__name__.lower())
+            ):
+                return self
+
+        raise KeyError(f"Model or table '{item}' is not registered in WMariaDB registry.")
+
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith("_"):
+            raise AttributeError(f"'{type(self).__name__}' object has no attribute '{name}'")
+
+        repositories = getattr(self, "_repositories_by_name", {})
+        name_lower = name.lower()
+        if name_lower in repositories:
+            return repositories[name_lower]
+
+        raise AttributeError(f"'{type(self).__name__}' object has no attribute '{name}'")
+
+    def table(self, item: Union[type[BaseModel], str]) -> "WMariaDB":
+        return self[item]
+
+    def _record_ghost_audit(
+        self,
+        cursor: Any,
+        action_type: str,
+        record_id: Optional[Any],
+        data_before: Optional[Any],
+        data_after: Optional[Any],
+        user_id: Optional[int],
+    ) -> None:
+        if not getattr(self, "forensic", False):
+            return
+
+        import json
+
+        before_str = json.dumps(data_before, default=str) if data_before is not None else None
+        after_str = json.dumps(data_after, default=str) if data_after is not None else None
+        uid = user_id if user_id is not None else 1
+        now = datetime.now(timezone.utc)
+
+        query = (
+            "INSERT INTO `_forensic_audit_log` "
+            "(`table_name`, `action_type`, `record_id`, `data_before`, `data_after`, `create_by`, `create_in`, `status`) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, 1)"
+        )
+        cursor.execute(
+            query,
+            (
+                self.table_name,
+                action_type,
+                str(record_id) if record_id is not None else None,
+                before_str,
+                after_str,
+                uid,
+                now,
+            ),
+        )
+
+    def insert(self, data: BaseModel, user_id: Optional[int] = None) -> None:
         """Insert a new record into the database."""
+        if getattr(self, "is_multi_table", False):
+            model_cls = type(data)
+            if model_cls in self._repositories:
+                return self._repositories[model_cls].insert(data, user_id=user_id)
+            raise KeyError(f"No registered repository found for model type '{model_cls.__name__}'.")
+
         data_dict = data.model_dump()
+        if self.forensic:
+            data_dict.setdefault("create_by", user_id if user_id is not None else getattr(data, "create_by", 1) or 1)
+            data_dict.setdefault("create_in", datetime.now(timezone.utc))
+            data_dict.setdefault("status", getattr(data, "status", 1) or 1)
+
         fields = ", ".join(data_dict.keys())
         placeholders = ", ".join(["%s"] * len(data_dict))
         values = tuple(data_dict.values())
 
         query = f"INSERT INTO {self.table_name} ({fields}) VALUES ({placeholders})"
+        rec_id = data_dict.get("id")
         with get_connection(self.db_config) as conn:
             cursor = conn.cursor()
             cursor.execute(query, values)
+            if self.forensic:
+                self._record_ghost_audit(
+                    cursor=cursor,
+                    action_type="INSERT",
+                    record_id=rec_id,
+                    data_before=None,
+                    data_after=data_dict,
+                    user_id=user_id,
+                )
             conn.commit()
 
     def get_all(self) -> list[BaseModel]:
@@ -92,9 +286,25 @@ class WMariaDB:
             for row in rows
         ]
 
-    def update(self, record_id: int, data: BaseModel) -> None:
+    def update(self, record_id: int, data: BaseModel, user_id: Optional[int] = None) -> None:
         """Update a record in the database."""
+        if getattr(self, "is_multi_table", False):
+            model_cls = type(data)
+            if model_cls in self._repositories:
+                return self._repositories[model_cls].update(record_id, data, user_id=user_id)
+            raise KeyError(f"No registered repository found for model type '{model_cls.__name__}'.")
+
         data_dict = data.model_dump()
+        if self.forensic:
+            data_dict.setdefault("update_by", user_id if user_id is not None else getattr(data, "update_by", 1) or 1)
+            data_dict.setdefault("update_in", datetime.now(timezone.utc))
+
+        data_before = None
+        if self.forensic:
+            existing = self.get_by_field(id=record_id)
+            if existing:
+                data_before = existing[0].model_dump()
+
         fields = ", ".join(f"{key} = %s" for key in data_dict.keys())
         values = tuple(data_dict.values()) + (record_id,)
         query = f"UPDATE {self.table_name} SET {fields} WHERE id = %s"
@@ -102,14 +312,38 @@ class WMariaDB:
         with get_connection(self.db_config) as conn:
             cursor = conn.cursor()
             cursor.execute(query, values)
+            if self.forensic:
+                self._record_ghost_audit(
+                    cursor=cursor,
+                    action_type="UPDATE",
+                    record_id=record_id,
+                    data_before=data_before,
+                    data_after=data_dict,
+                    user_id=user_id,
+                )
             conn.commit()
 
-    def delete(self, record_id: int) -> None:
+    def delete(self, record_id: int, user_id: Optional[int] = None) -> None:
         """Delete a record from the database."""
+        data_before = None
+        if self.forensic:
+            existing = self.get_by_field(id=record_id)
+            if existing:
+                data_before = existing[0].model_dump()
+
         query = f"DELETE FROM {self.table_name} WHERE id = %s"
         with get_connection(self.db_config) as conn:
             cursor = conn.cursor()
             cursor.execute(query, (record_id,))
+            if self.forensic:
+                self._record_ghost_audit(
+                    cursor=cursor,
+                    action_type="DELETE",
+                    record_id=record_id,
+                    data_before=data_before,
+                    data_after=None,
+                    user_id=user_id,
+                )
             conn.commit()
 
     def _default_value(self, field: str) -> Any:
@@ -431,3 +665,6 @@ class WMariaDB:
         except Exception as e:
             logger.error(f"Async transaction failed: {e}")
             raise TransactionError(f"Async transaction failed: {e}") from e
+
+
+Repository = WMariaDB
