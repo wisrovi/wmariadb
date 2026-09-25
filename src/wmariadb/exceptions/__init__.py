@@ -26,6 +26,10 @@ class TransactionError(WMariaDBError):
     pass
 
 
+class QueryError(WMariaDBError):
+    pass
+
+
 __all__ = [
     "WMariaDBError",
     "ConnectionError",
@@ -34,4 +38,5 @@ __all__ = [
     "OperationError",
     "SQLInjectionError",
     "TransactionError",
+    "QueryError",
 ]
