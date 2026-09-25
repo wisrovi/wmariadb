@@ -12,7 +12,7 @@ from wmariadb.core.connection import (
     get_transaction,
     close_global_pools,
 )
-from wmariadb.core.repository import WMariaDB
+from wmariadb.core.repository import ForensicModel, WMariaDB
 from wmariadb.core.sync import AsyncTableSync, TableSync
 from wmariadb.exceptions import (
     ConnectionError,
@@ -24,10 +24,11 @@ from wmariadb.exceptions import (
     WMariaDBError,
 )
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 __all__ = [
     "WMariaDB",
+    "ForensicModel",
     "QueryBuilder",
     "ConnectionManager",
     "AsyncConnectionManager",
