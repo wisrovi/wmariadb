@@ -13,17 +13,41 @@ def validate_identifier(identifier: str) -> None:
 
 
 class TableSync:
-    def __init__(self, model, db_config: dict):
+    def __init__(self, model, db_config: dict, forensic: bool = False):
         self.model = model
         self.db_config = db_config
-        self.table_name = model.__name__.lower()
+        self.table_name = getattr(model, "__tablename__", model.__name__.lower()) if model else "default_table"
+        self.forensic = forensic
 
     def create_if_not_exists(self):
-        fields = ", ".join(
-            f"{field} {get_sql_type(typ)}"
-            for field, typ in self.model.model_fields.items()
+        if self.model:
+            fields = ", ".join(
+                f"{field} {get_sql_type(typ)}"
+                for field, typ in self.model.model_fields.items()
+            )
+            query = f"CREATE TABLE IF NOT EXISTS {self.table_name} ({fields})"
+            with get_connection(self.db_config) as conn:
+                cursor = conn.cursor()
+                cursor.execute(query)
+                conn.commit()
+
+        if self.forensic:
+            self._create_ghost_audit_table()
+
+    def _create_ghost_audit_table(self):
+        query = (
+            "CREATE TABLE IF NOT EXISTS `_forensic_audit_log` ("
+            "`id` BIGINT AUTO_INCREMENT PRIMARY KEY, "
+            "`table_name` VARCHAR(255) NOT NULL, "
+            "`action_type` VARCHAR(50) NOT NULL, "
+            "`record_id` VARCHAR(255) NULL, "
+            "`data_before` LONGTEXT NULL, "
+            "`data_after` LONGTEXT NULL, "
+            "`create_by` INT DEFAULT 1, "
+            "`create_in` DATETIME DEFAULT CURRENT_TIMESTAMP, "
+            "`status` INT DEFAULT 1"
+            ")"
         )
-        query = f"CREATE TABLE IF NOT EXISTS {self.table_name} ({fields})"
         with get_connection(self.db_config) as conn:
             cursor = conn.cursor()
             cursor.execute(query)
@@ -101,17 +125,42 @@ class TableSync:
 
 
 class AsyncTableSync:
-    def __init__(self, model, db_config: dict):
+    def __init__(self, model, db_config: dict, forensic: bool = False):
         self.model = model
         self.db_config = db_config
-        self.table_name = model.__name__.lower()
+        self.table_name = getattr(model, "__tablename__", model.__name__.lower()) if model else "default_table"
+        self.forensic = forensic
 
     async def create_if_not_exists_async(self):
-        fields = ", ".join(
-            f"{field} {get_sql_type(typ)}"
-            for field, typ in self.model.model_fields.items()
+        if self.model:
+            fields = ", ".join(
+                f"{field} {get_sql_type(typ)}"
+                for field, typ in self.model.model_fields.items()
+            )
+            query = f"CREATE TABLE IF NOT EXISTS {self.table_name} ({fields})"
+            conn = await get_async_connection(self.db_config)
+            async with conn:
+                cursor = await conn.cursor()
+                await cursor.execute(query)
+                await conn.commit()
+
+        if self.forensic:
+            await self._create_ghost_audit_table_async()
+
+    async def _create_ghost_audit_table_async(self):
+        query = (
+            "CREATE TABLE IF NOT EXISTS `_forensic_audit_log` ("
+            "`id` BIGINT AUTO_INCREMENT PRIMARY KEY, "
+            "`table_name` VARCHAR(255) NOT NULL, "
+            "`action_type` VARCHAR(50) NOT NULL, "
+            "`record_id` VARCHAR(255) NULL, "
+            "`data_before` LONGTEXT NULL, "
+            "`data_after` LONGTEXT NULL, "
+            "`create_by` INT DEFAULT 1, "
+            "`create_in` DATETIME DEFAULT CURRENT_TIMESTAMP, "
+            "`status` INT DEFAULT 1"
+            ")"
         )
-        query = f"CREATE TABLE IF NOT EXISTS {self.table_name} ({fields})"
         conn = await get_async_connection(self.db_config)
         async with conn:
             cursor = await conn.cursor()
