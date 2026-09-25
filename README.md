@@ -13,6 +13,8 @@ High-level Python ORM library providing a clean, type-safe interface for MariaDB
 
 ## Key Features
 
+- **Enterprise Forensic Automation** - Ghost table (`_forensic_audit_log`) audit trail for all data mutations (`INSERT`, `UPDATE`, `DELETE`)
+- **Multi-Table Manager & Registry** - Multi-model registration with dictionary indexing `app[User]` and dynamic attribute dispatch `app.user`
 - **Pydantic Integration** - Define database schema using Pydantic v2 models
 - **Auto Table Creation** - Tables created/synchronized automatically with model changes
 - **CRUD Operations** - Simple insert, get, update, delete methods
@@ -22,14 +24,15 @@ High-level Python ORM library providing a clean, type-safe interface for MariaDB
 - **Async Support** - Full async/await for high-performance applications
 - **Query Builder** - Safe query construction with SQL injection prevention
 - **CLI Tool** - Command-line interface for common operations
-- **Code Quality** - Pylint compatible, comprehensive type hints
 
-## Technical Stack
+## Key Technologies & Libraries Used
 
-- **Python**: 3.9+
-- **Key Libraries**: pydantic>=2.0.0, loguru>=0.7.0, click>=8.0.0, mariadb>=1.1.0, aiomysql>=0.2.0
-- **Testing**: pytest, pytest-cov, pytest-asyncio
-- **Code Quality**: ruff, black, mypy
+- **Python 3.9+** - Primary programming language
+- **Pydantic v2** - Modern schema definition and data validation
+- **mariadb & aiomysql** - MariaDB connector drivers for synchronous and asynchronous execution
+- **loguru** - High-performance structured logging framework
+- **click** - Command-line interface builder
+- **pytest & pytest-cov** - Automated unit testing and coverage evaluation
 
 ## Installation & Setup
 
