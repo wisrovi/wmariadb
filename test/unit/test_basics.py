@@ -10,7 +10,7 @@ class TestWMariaDBImport:
     def test_version(self):
         import wmariadb
 
-        assert wmariadb.__version__ == "1.0.0"
+        assert wmariadb.__version__ == "1.1.0"
 
 
 class TestQueryBuilder:
